@@ -14,7 +14,7 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@400;600;800&display=swap">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=2">
 </head>
 <body>
 
@@ -100,6 +100,7 @@
 
   <nav>
     <button id="mic" aria-pressed="false">Silenciar</button>
+    <button id="pocket">Bolso</button>
     <button id="cfg">Ajustes</button>
     <button id="leave" class="danger">Sair</button>
   </nav>
@@ -119,10 +120,12 @@
   <p id="insTxt"></p>
   <button id="insOk" class="primary">Entendi</button>
 </dialog>
+<div id="dark" hidden><p id="darkTxt">Modo bolso ligado. A música e a chamada continuam.<br>Segure o dedo na tela por 2 segundos para voltar.</p></div>
+<div id="listBox" aria-hidden="true" inert></div>
 <div id="toast" role="status"></div>
 
 <script src="peerjs.min.js"></script>
-<script src="config.js"></script>
-<script src="app.js"></script>
+<script src="config.js?v=2"></script>
+<script src="app.js?v=2"></script>
 </body>
 </html>

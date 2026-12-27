@@ -456,7 +456,7 @@ function redial() { clearTimeout(dialT); if (inRoom && role === 'b') dialT = set
 function dial() {
   if (!inRoom || role !== 'b' || link || !peer || peer.destroyed) return;
   if (peer.disconnected) return redial();
-  const c = peer.connect(pid('a'), { reliable: true, serialization: 'json' });
+  const c = peer.connect(pid('a'), { reliable: true, serialization: 'binary' });
   if (!c) return redial();
   useLink(c);
   const t0 = Date.now();
@@ -568,32 +568,94 @@ $('unlock').onclick = () => {
 };
 
 /* ---------- Escolher música ---------- */
-let source = store.get('src', 'sp');
+let source = store.get('tok') ? store.get('src', 'sp') : 'yt';
 function setSource(s) {
   source = s; store.set('src', s);
   document.querySelectorAll('[data-src]').forEach(b => b.setAttribute('aria-pressed', b.dataset.src === s));
   $('q').value = ''; $('results').replaceChildren();
-  $('q').placeholder = s === 'sp' ? 'Nome da música ou artista' : 'Cole o link do YouTube';
+  $('q').placeholder = s === 'sp' ? 'Nome da música ou artista' : 'Link de vídeo ou playlist';
   $('addBtn').textContent = s === 'sp' ? 'Buscar' : 'Adicionar';
   $('lists').hidden = s !== 'sp';
+  if (s === 'yt') showRecent();
 }
 document.querySelectorAll('[data-src]').forEach(b => { b.onclick = () => setSource(b.dataset.src); });
 const fromSp = t => t && t.type !== 'episode' && t.id && { src: 'sp', id: t.id, title: t.name, artist: (t.artists || []).map(a => a.name).join(', '), img: t.album?.images?.at(-2)?.url || t.album?.images?.[0]?.url || '', dur: t.duration_ms };
 const ytId = s => s.match(/(?:youtu\.be\/|[?&]v=|\/shorts\/|\/embed\/|\/live\/)([\w-]{11})/)?.[1] || (/^[\w-]{11}$/.test(s) ? s : null);
+
+const ytList = s => s.match(/[?&]list=([\w-]{10,64})/)?.[1] || null;
+async function ytInfo(id) {
+  try {
+    const r = await fetch('https://www.youtube.com/oembed?format=json&url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + id));
+    if (r.ok) return await r.json();
+  } catch { /* o título vem do tocador */ }
+  return {};
+}
+const ytTrack = (id, info = {}) => ({ src: 'yt', id, title: info.title || 'Vídeo do YouTube', artist: info.author_name || '', img: `https://i.ytimg.com/vi/${id}/mqdefault.jpg` });
+
+// Um tocador escondido abre a playlist só para dizer quais vídeos ela tem.
+async function readList(list) {
+  await yt.init();
+  const el = document.createElement('div');
+  $('listBox').replaceChildren(el);
+  return new Promise(res => {
+    let p, poll;
+    const done = ids => { clearInterval(poll); clearTimeout(t); try { p.destroy(); } catch { /* já saiu */ } $('listBox').replaceChildren(); res(ids); };
+    const t = setTimeout(() => done([]), 12000);
+    p = new YT.Player(el, { width: 200, height: 200, playerVars: { origin: location.origin }, events: { onReady: () => {
+      p.cuePlaylist({ listType: 'playlist', list, index: 0 });
+      poll = setInterval(() => { const l = p.getPlaylist?.(); if (l?.length) done(l.filter(x => /^[\w-]{11}$/.test(x))); }, 300);
+    } } });
+  });
+}
+async function saveRecent(id) {
+  let title = 'Playlist do YouTube';
+  try { const r = await fetch('https://www.youtube.com/oembed?format=json&url=' + encodeURIComponent('https://www.youtube.com/playlist?list=' + id)); if (r.ok) title = txt((await r.json()).title) || title; } catch { /* fica o nome padrão */ }
+  store.set('lists', [{ id, title }, ...store.get('lists', []).filter(l => l.id !== id)].slice(0, 8));
+  if (source === 'yt') showRecent();
+}
+function showRecent() {
+  $('results').replaceChildren(...store.get('lists', []).map(l => item({ title: l.title, artist: 'Playlist recente' }, 'Tocar', async b => {
+    b.disabled = true;
+    try { if (!await addList(l.id)) toast('Não consegui abrir essa playlist'); } finally { b.disabled = false; }
+  })));
+}
+async function addList(list, first) {
+  toast('Abrindo a playlist…');
+  let ids = await readList(list);
+  if (!ids.length) return false;
+  const i = ids.indexOf(first);
+  if (i > 0) ids = [...ids.slice(i), ...ids.slice(0, i)];
+  const ts = ids.slice(0, 200 - S.queue.length).map(id => cleanTrack({ ...ytTrack(id), qid: rnd(8) }));
+  if (!ts.length) { toast('A fila já está cheia'); return true; }
+  change(s => { s.queue.push(...ts); if (!s.cur) { s.cur = s.queue.shift(); s.pos = 0; s.playing = true; } });
+  toast(ts.length + (ts.length === 1 ? ' música na fila' : ' músicas na fila'));
+  saveRecent(list);
+  // Os nomes chegam depois, em blocos, sem travar a música.
+  (async () => {
+    for (let n = 0; n < ts.length; n += 10) {
+      const part = ts.slice(n, n + 10), inf = await Promise.all(part.map(t => ytInfo(t.id)));
+      const names = new Map(part.map((t, k) => [t.qid, inf[k]]));
+      const name = t => { const f = t && names.get(t.qid); return f?.title ? { ...t, title: txt(f.title), artist: txt(f.author_name) } : t; };
+      if (inRoom) change(s => { s.cur = name(s.cur); s.queue = s.queue.map(name); });
+    }
+  })();
+  return true;
+}
 
 $('addForm').onsubmit = async e => {
   e.preventDefault();
   const q = $('q').value.trim();
   if (!q) return;
   const yid = /youtu/.test(q) || source === 'yt' ? ytId(q) : null;
+  const lid = /youtu/.test(q) ? ytList(q) : null;
   $('addBtn').disabled = true;
   try {
-    if (yid) {
-      let info = {};
-      try { const r = await fetch('https://www.youtube.com/oembed?format=json&url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + yid)); if (r.ok) info = await r.json(); } catch { /* o título vem do tocador */ }
-      addTrack({ src: 'yt', id: yid, title: info.title || 'Vídeo do YouTube', artist: info.author_name || '', img: `https://i.ytimg.com/vi/${yid}/mqdefault.jpg` });
+    if (lid && await addList(lid, yid)) $('q').value = '';
+    else if (yid) {
+      addTrack(ytTrack(yid, await ytInfo(yid)));
       $('q').value = '';
-    } else if (source === 'yt') toast('Cole o link de um vídeo do YouTube');
+    } else if (lid) toast('Não consegui abrir essa playlist. Confira se ela é pública ou não listada.');
+    else if (source === 'yt') toast('Cole o link de um vídeo ou playlist do YouTube');
     else {
       const link = q.match(/track[/:]([A-Za-z0-9]{22})/)?.[1];
       if (link) { addTrack(fromSp(await spApi('/tracks/' + link))); $('q').value = ''; }
@@ -669,6 +731,19 @@ $('mic').onclick = () => {
   $('mic').textContent = muted ? 'Ativar mic' : 'Silenciar';
   $('mic').setAttribute('aria-pressed', muted);
 };
+/* Modo bolso: tela preta e travada, mas o app segue aberto por baixo. */
+let darkT, holdT;
+function darkHint() { $('dark').classList.add('show'); clearTimeout(darkT); darkT = setTimeout(() => $('dark').classList.remove('show'), 4000); }
+$('pocket').onclick = () => {
+  $('dark').hidden = false; darkHint(); keepAwake();
+  document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => {});
+};
+$('dark').onpointerdown = e => {
+  e.preventDefault(); darkHint(); clearTimeout(holdT);
+  holdT = setTimeout(() => { $('dark').hidden = true; if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); }, 2000);
+};
+for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) $('dark').addEventListener(ev, () => clearTimeout(holdT));
+$('dark').oncontextmenu = e => e.preventDefault();
 $('cfg').onclick = () => $('dlg').showModal();
 $('dlgOk').onclick = () => $('dlg').close();
 for (const [id, k, out, u] of [['vMax', 'max', 'oMax', '%'], ['vDuck', 'duck', 'oDuck', '%'], ['vSens', 'sens', 'oSens', '']]) {
